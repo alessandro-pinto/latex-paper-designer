@@ -1,0 +1,13 @@
+{
+  "name": "latex-paper-designer-tools",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "package": "npm test && cd package/extension && vsce package --no-dependencies --githubBranch main"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "4.1.1",
+    "mathjax-full": "3.2.2",
+    "playwright-core": "1.56.1"
+  }
+}

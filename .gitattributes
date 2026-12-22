@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.png binary
+*.vsix binary
+package/extension/media/mathjax/tex-svg-full.js linguist-vendored
+package/extension/media/spell-words.txt linguist-vendored

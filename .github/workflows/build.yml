@@ -1,0 +1,41 @@
+name: Build VSIX
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PAPER_DESIGNER_STORAGE: ${{ github.workspace }}/node_modules/.cache/designer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci --ignore-scripts
+      - name: Install the editor runtime in disposable storage
+        run: node -e 'require("./package/extension/prosemirrorRuntime").ensureRuntime(process.env.PAPER_DESIGNER_STORAGE)'
+      - name: Test and package the extension
+        run: npm run package
+      - name: Check archive and runtime files
+        run: |
+          cd package/extension
+          unzip -tq *.vsix
+          for file in *.js media/icon.png media/pm-main.js media/symbols.js media/mathjax/tex-svg-full.js media/mathjax/LICENSE.txt media/spell-words.txt media/SPELL_DICTIONARY_NOTICE.txt; do
+            unzip -p *.vsix "extension/$file" | cmp - "$file"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: latex-paper-designer
+          path: package/extension/*.vsix
+          if-no-files-found: error

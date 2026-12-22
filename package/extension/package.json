@@ -1,0 +1,136 @@
+{
+  "name": "latex-paper-designer",
+  "displayName": "LaTeX Paper Designer",
+  "version": "1.3.0",
+  "description": "Write LaTeX papers visually in VS Code. Edit equations, cite BibTeX entries, add comments and draw diagrams while keeping native .tex files.",
+  "publisher": "alessandro-pinto",
+  "author": {
+    "name": "Alessandro Pinto"
+  },
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/alessandro-pinto/latex-paper-designer.git",
+    "directory": "package/extension"
+  },
+  "homepage": "https://github.com/alessandro-pinto/latex-paper-designer#readme",
+  "bugs": {
+    "url": "https://github.com/alessandro-pinto/latex-paper-designer/issues"
+  },
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#163754",
+    "theme": "dark"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other",
+    "Visualization"
+  ],
+  "keywords": [
+    "latex",
+    "tex",
+    "paper",
+    "visual editor",
+    "equations",
+    "bibtex",
+    "drawio",
+    "math"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Paper Designer runs local LaTeX and figure tools in the project folder."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "Paper Designer reads and writes files on disk."
+    }
+  },
+  "activationEvents": [
+    "onCustomEditor:latexPaperDesigner.editor",
+    "onCommand:latexPaperDesigner.openDesigner",
+    "onCommand:latexPaperDesigner.installProseMirrorRuntime",
+    "onCommand:latexPaperDesigner.openDiagnostics"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "latexPaperDesigner.editor",
+        "displayName": "LaTeX Paper Designer",
+        "selector": [
+          {
+            "filenamePattern": "*.tex"
+          }
+        ],
+        "priority": "option"
+      }
+    ],
+    "commands": [
+      {
+        "command": "latexPaperDesigner.openDesigner",
+        "title": "Paper Designer: Open Designer"
+      },
+      {
+        "command": "latexPaperDesigner.newArticle",
+        "title": "Paper Designer: New Article"
+      },
+      {
+        "command": "latexPaperDesigner.setRootDocument",
+        "title": "Paper Designer: Set Root Document"
+      },
+      {
+        "command": "latexPaperDesigner.renderPdf",
+        "title": "Paper Designer: Render PDF"
+      },
+      {
+        "command": "latexPaperDesigner.installProseMirrorRuntime",
+        "title": "Paper Designer: Install/Repair ProseMirror Runtime"
+      },
+      {
+        "command": "latexPaperDesigner.openDiagnostics",
+        "title": "Paper Designer: Open Diagnostics Folder"
+      }
+    ],
+    "configuration": {
+      "title": "LaTeX Paper Designer",
+      "properties": {
+        "latexPaperDesigner.rootDocument": {
+          "type": "string",
+          "default": "",
+          "description": "Root .tex document, relative to the workspace folder. Used for multi-file projects."
+        },
+        "latexPaperDesigner.drawioPath": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "description": "Path to the Draw.io Desktop executable for PDF export. Leave empty to detect the standard installation or use drawio on PATH."
+        },
+        "latexPaperDesigner.latexmkPath": {
+          "type": "string",
+          "default": "latexmk",
+          "description": "Path to latexmk used by Render."
+        }
+      }
+    },
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "latexPaperDesigner.openDesigner",
+          "when": "resourceExtname == .tex",
+          "group": "navigation@90"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "latexPaperDesigner.openDesigner",
+          "when": "resourceExtname == .tex",
+          "group": "navigation@90"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,8 @@
+**/*
+!*.js
+!package.json
+!README.md
+!CHANGELOG.md
+!LICENSE.txt
+!THIRD_PARTY_NOTICES.md
+!media/**
