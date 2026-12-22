@@ -6,11 +6,17 @@ Edit a LaTeX paper visually in VS Code while keeping the manuscript in ordinary 
 
 ## Get started
 
-1. Install **LaTeX Paper Designer** by Alessandro Pinto in VS Code 1.90 or newer. The extension ID is `alessandro-pinto.latex-paper-designer`.
+1. Install [LaTeX Paper Designer from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=alessandro-pinto.latex-paper-designer) in VS Code 1.90 or newer.
 2. Open a trusted project folder. Right-click a `.tex` file and select **Paper Designer: Open Designer**, or run **Paper Designer: New Article** from the Command Palette.
 3. Allow the first launch to download the pinned ProseMirror packages from the npm registry. They are cached in VS Code's extension storage.
 4. Type `/` in an empty paragraph to insert a block. Use **Ctrl+E** or **Cmd+E** to write an equation, or click a rendered formula to edit it.
 5. Choose **Build PDF** to run `latexmk` on the root document. This requires a local LaTeX distribution with `latexmk`. Set `latexPaperDesigner.latexmkPath` if needed.
+
+You can also install from a terminal or download the VSIX from [GitHub Releases](https://github.com/alessandro-pinto/latex-paper-designer/releases/latest).
+
+```sh
+code --install-extension alessandro-pinto.latex-paper-designer
+```
 
 If you installed the earlier local VSIX, disable or uninstall `local-research-tools.latex-paper-designer` and reload VS Code before using the Marketplace version. Both builds register the same editor and commands.
 
