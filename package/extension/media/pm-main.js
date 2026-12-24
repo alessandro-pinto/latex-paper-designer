@@ -7,6 +7,8 @@
   let rightTab = 'comments', showResolved = false, commentDraft = null, selectionFrame = null;
   let modalCancel = null, modalReturnFocus = null;
   const replyDrafts = new Map();
+  const collapsedTodos = new Set();
+  let updateTodos = null, pendingTodoIndex = null, contextPosition = null;
   const diagramPreviews = new Map();
   let mathScanTimer = null, mathObserver = null, mathTypesetChain = Promise.resolve();
   const pendingMathNodes = new Set();
@@ -59,7 +61,12 @@
         if (image.dataset.drawio === msg.path) image.src = msg.previewUri;
       }
     }
+    if (msg.type === 'addTodo' && view) {
+      editTodo(contextPosition ?? view.state.selection.head);
+      contextPosition = null;
+    }
     if (msg.type === 'model') {
+      contextPosition = null;
       diagramPreviews.clear();
       const restore = msg.operation?.type === 'delete'
         ? captureDeleteViewState(msg.operation)
@@ -121,8 +128,22 @@
       doc: { content:'block*' },
       text: { group:'inline' },
       paragraph: { content:'inline*', group:'block', attrs:blockAttrs(), parseDOM:[{tag:'p'}], toDOM:n=>['p', blockDomAttrs(n), 0] },
-      heading: { content:'inline*', group:'block', defining:true, attrs:{...blockAttrs(), level:{default:1}, command:{default:'section'}, label:{default:''}}, parseDOM:[{tag:'h1',getAttrs:()=>({level:1,command:'section'})},{tag:'h2',getAttrs:()=>({level:2,command:'subsection'})},{tag:'h3',getAttrs:()=>({level:3,command:'subsubsection'})},{tag:'h4',getAttrs:()=>({level:4,command:'paragraph'})},{tag:'h5',getAttrs:()=>({level:5,command:'subparagraph'})}], toDOM:n=>['h'+Math.min(6,Math.max(1,n.attrs.level)), {...blockDomAttrs(n),'data-command':n.attrs.command||''}, 0] },
-      theorem: { content:'block*', group:'block', defining:true, selectable:true, attrs:{...blockAttrs(), env:{default:'theorem'}, optional:{default:''}, label:{default:''}, theoremLike:{default:true}}, toDOM:n=>['div',{...blockDomAttrs(n),class:'pm-theorem'},['div',{class:'pm-theorem-title',contenteditable:'false',title:'Click to select this environment and edit its properties'},theoremTitle(n)],['div',{class:'pm-theorem-body'},0]] },
+      heading: {
+        content:'inline*', group:'block', defining:true,
+        attrs:{...blockAttrs(), level:{default:1}, command:{default:'section'}, shortTitle:{default:null}, label:{default:''}},
+        parseDOM:headingCommands.map((command,level) => ({
+          tag:level === 0 ? 'h1.pm-chapter' : 'h' + level, getAttrs:() => ({level,command})
+        })),
+        toDOM:n=>['h' + Math.max(1, n.attrs.level), {...blockDomAttrs(n), class:n.attrs.level === 0 ? 'pm-chapter' : '', 'data-command':n.attrs.command}, 0]
+      },
+      theorem: {
+        content:'block*', group:'block', defining:true, selectable:true,
+        attrs:{...blockAttrs(), env:{default:'theorem'}, optional:{default:''}, label:{default:''}, theoremLike:{default:true}},
+        parseDOM:[{tag:'blockquote', getAttrs:dom=>({env:dom.dataset.env === 'quotation' ? 'quotation' : 'quote', theoremLike:false})}],
+        toDOM:n=>isQuote(n.attrs.env)
+          ? ['blockquote',{...blockDomAttrs(n),class:'pm-quote','data-env':n.attrs.env},0]
+          : ['div',{...blockDomAttrs(n),class:'pm-theorem'},['div',{class:'pm-theorem-title',contenteditable:'false',title:'Click to select this environment and edit its properties'},theoremTitle(n)],['div',{class:'pm-theorem-body'},0]]
+      },
       bullet_list: { content:'list_item+', group:'block', attrs:{...blockAttrs(), optional:{default:''}}, parseDOM:[{tag:'ul'}], toDOM:n=>['ul',blockDomAttrs(n),0] },
       ordered_list: { content:'list_item+', group:'block', attrs:{...blockAttrs(), optional:{default:''}, order:{default:1}}, parseDOM:[{tag:'ol',getAttrs:dom=>({order:Number(dom.getAttribute('start')||1)})}], toDOM:n=>['ol',{...blockDomAttrs(n),start:n.attrs.order===1?null:n.attrs.order},0] },
       list_item: { content:'paragraph block*', defining:true, parseDOM:[{tag:'li'}], toDOM:()=>['li',0] },
@@ -136,6 +157,16 @@
       reference: { inline:true, group:'inline', atom:true, selectable:true, attrs:{command:{default:'ref'},target:{default:''}}, parseDOM:[{tag:'span[data-pd-node="reference"]',getAttrs:dom=>({command:dom.getAttribute('data-command')||'ref',target:dom.getAttribute('data-target')||''})}], toDOM:n=>['span',{class:'pm-reference',contenteditable:'false','data-pd-node':'reference','data-command':n.attrs.command||'ref','data-target':n.attrs.target||''},referenceDisplay(n.attrs)] },
       citation: { inline:true, group:'inline', atom:true, selectable:true, attrs:{command:{default:'cite'},target:{default:''}}, parseDOM:[{tag:'span[data-pd-node="citation"]',getAttrs:dom=>({command:dom.getAttribute('data-command')||'cite',target:dom.getAttribute('data-target')||''})}], toDOM:n=>['span',{class:'pm-citation',contenteditable:'false','data-pd-node':'citation','data-command':n.attrs.command||'cite','data-target':n.attrs.target||'',title:('\\'+(n.attrs.command||'cite')+'{'+n.attrs.target+'}')},citationDisplay(n.attrs)] },
       label: { inline:true, group:'inline', atom:true, selectable:true, attrs:{value:{default:''}}, parseDOM:[{tag:'span[data-pd-node="label"]',getAttrs:dom=>({value:dom.getAttribute('data-value')||''})}], toDOM:n=>['span',{class:'pm-label-inline',contenteditable:'false','data-pd-node':'label','data-value':n.attrs.value||''},`#${n.attrs.value}`] },
+      todo: {
+        inline:true, group:'inline', atom:true, selectable:true,
+        attrs:{body:{default:''}, options:{default:'inline'}},
+        parseDOM:[{tag:'span[data-pd-node="todo"]', getAttrs:dom=>({
+          body:dom.dataset.body || '', options:dom.getAttribute('data-options')
+        })}],
+        toDOM:n=>['span',{class:'pm-todo',contenteditable:'false','data-pd-node':'todo',
+          'data-body':n.attrs.body,'data-options':n.attrs.options,title:'Click to edit TODO'},
+          ['span',{class:'pm-todo-label'},'TODO'], ' ' + todoText(n.attrs.body)]
+      },
       raw_inline: { inline:true, group:'inline', atom:true, selectable:true, attrs:{latex:{default:''}}, parseDOM:[{tag:'span[data-pd-node="raw-inline"]',getAttrs:dom=>({latex:dom.getAttribute('data-latex')||dom.textContent||''})}], toDOM:n=>symbols.rawInlineDom(n.attrs.latex || '') },
       hard_break: { inline:true, group:'inline', selectable:false, parseDOM:[{tag:'br'}], toDOM:()=>['br'] }
     };
@@ -385,7 +416,7 @@
     shell.appendChild(buildCenter(restore));
     shell.appendChild(buildSplitter('right'));
     shell.appendChild(buildRight());
-    if(commentDraft)shell.classList.add('sidebar-open');
+    if(commentDraft || rightTab === 'todos')shell.classList.add('sidebar-open');
     app.appendChild(shell);
     app.appendChild(buildSelectionPopover());
     applyPaneLayout(shell);
@@ -559,9 +590,11 @@
     t.appendChild(
       menuButton('Insert ▾', [
         ['Paragraph', () => addBlock('paragraph')],
+        ['Chapter', () => addBlock('section', 0)],
         ['Section', () => addBlock('section', 1)],
         ['Subsection', () => addBlock('section', 2)],
         ['Subsubsection', () => addBlock('section', 3)],
+        ['Quote', () => addBlock('quote')],
         ['Definition', () => addBlock('definition')],
         ['Theorem', () => addBlock('theorem')],
         ['Lemma', () => addBlock('lemma')],
@@ -635,7 +668,10 @@
 
   function buildLeft(){
     const left=el('aside','left');left.appendChild(h('div','panel-title','DOCUMENT'));
-    const out=el('div','outline'); for(const b of model.blocks||[]) addOutline(b,out);left.appendChild(out);
+    const out=el('div','outline');
+    const baseLevel = model.blocks?.some(b => b.level === 0) ? 0 : 1;
+    for(const b of model.blocks||[]) addOutline(b,out,baseLevel);
+    left.appendChild(out);
     left.appendChild(h('div','panel-title','FILES'));
     const files = el('div', 'file-list');
     for (const file of model.files || []) {
@@ -646,12 +682,12 @@
     left.appendChild(files);
     return left;
   }
-  function addOutline(b,parent){
+  function addOutline(b,parent,baseLevel){
     // The document tree is deliberately a true outline: only sectioning
     // commands through subsubsection. Other semantic objects stay in the paper.
     if(b.type!=='section'||Number(b.level)>3)return;
     const title=inlinePlain(b.title)||humanEnv(b.command||'section');
-    const depth=Math.max(0,Number(b.level||1)-1);
+    const depth=Math.max(0,Number(b.level??1)-baseLevel);
     const row = button(title, title, () => {
       if (b.fileRelative === model.editingFileRelative) return selectUid(b.uid);
       pendingUid = b.uid;
@@ -660,7 +696,7 @@
     row.style.paddingLeft=`${8+depth*14}px`;parent.appendChild(row);
   }
 
-  function editorAttributes(){return{spellcheck:'false',autocorrect:'off',autocapitalize:'sentences',lang:'en-US'};}
+  function editorAttributes(){return{'data-vscode-context':JSON.stringify({webviewSection:'paper'}),spellcheck:'false',autocorrect:'off',autocapitalize:'sentences',lang:'en-US'};}
   function toggleSpellCheck(){
     spellCheckEnabled=!spellCheckEnabled;
     const b=document.getElementById('spell-check-toggle');if(b)b.classList.toggle('active',spellCheckEnabled);
@@ -713,7 +749,11 @@
           editorView.focus();
           return true;
         },
-        contextmenu(_v,event){
+        contextmenu(editorView,event){
+          // The native VS Code context menu sends the command asynchronously.
+          // Remember the click itself, independent of the text selection.
+          const hit = editorView.posAtCoords({left:event.clientX, top:event.clientY});
+          contextPosition = hit?.pos ?? editorView.state.selection.head;
           const target=event.target?.closest?.('.pm-spelling-error');
           if(!target)return false;
           event.preventDefault();event.stopPropagation();openSpellingMenu(target);return true;
@@ -740,6 +780,11 @@
           sendAfterEdits({type:'openInclude',uid:node.attrs.uid});
           return true;
         }
+        if(node.type?.name==='todo'){
+          event.preventDefault();
+          editTodo(nodePos,node);
+          return true;
+        }
         if(!['inline_math','display_math','citation'].includes(node.type?.name))return false;
         const {NodeSelection}=PM['prosemirror-state'];
         const current=view.state.selection;
@@ -751,7 +796,7 @@
         return true;
       },
       handleDoubleClickOn(_v,_pos,node,nodePos,event){
-        if(node.type?.name!=='inline_math'&&!isEditableAtom(node))return false;
+        if(!['inline_math','todo'].includes(node.type?.name)&&!isEditableAtom(node))return false;
         event?.preventDefault?.();event?.stopPropagation?.();
         const {NodeSelection}=PM['prosemirror-state'];
         view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc,nodePos)));
@@ -762,7 +807,13 @@
     });
     view.dom.addEventListener('blur',scheduleSelectionPopover);view.dom.addEventListener('focus',scheduleSelectionPopover);
     view.dom.addEventListener('drop',handleDrop,true);view.dom.addEventListener('dragover',e=>{if(e.dataTransfer?.files?.length)e.preventDefault();},true);
-    requestAnimationFrame(()=>{if(pendingUid){selectUid(pendingUid);pendingUid=null;}else if(!restoreSelection(restore)) updateSelection();});
+    requestAnimationFrame(()=>{
+      if(pendingTodoIndex !== null){
+        selectTodo(pendingTodoIndex);
+        pendingTodoIndex = null;
+      } else if(pendingUid){selectUid(pendingUid);pendingUid=null;}
+      else if(!restoreSelection(restore)) updateSelection();
+    });
     return c;
   }
 
@@ -867,7 +918,7 @@
       'Tab':list.sinkListItem(schema.nodes.list_item),'Shift-Tab':list.liftListItem(schema.nodes.list_item),
       'Enter':(state,dispatch,editorView)=>{
         const sel=state.selection;
-        if(sel.node?.type?.name==='inline_math'){editNodeAt(sel.node,sel.from);return true;}
+        if(['inline_math','todo'].includes(sel.node?.type?.name)){editNodeAt(sel.node,sel.from);return true;}
         return cmd.chainCommands(list.splitListItem(schema.nodes.list_item),cmd.newlineInCode,cmd.createParagraphNear,cmd.liftEmptyBlock,cmd.splitBlock)(state,dispatch,editorView);
       }
     };
@@ -1055,6 +1106,11 @@
     if(suggestions.length){box.appendChild(h('div','spell-suggestion-title','Suggestions'));for(const suggestion of suggestions){const row=button(suggestion,`Replace with ${suggestion}`,()=>{closeModal();replaceSpelling(from,to,suggestion);},'spell-suggestion');box.appendChild(row);}}
     else box.appendChild(h('p','muted','No close suggestions found.'));
     const a=el('div','modal-actions');
+    a.appendChild(button('Add TODO','Add TODO at this word',()=>{
+      closeModal();
+      editTodo(contextPosition ?? from);
+      contextPosition = null;
+    }));
     a.appendChild(button('Ignore this session','Ignore',()=>{spellIgnored.add(normalizeSpellToken(word));closeModal();refreshSpellDecorations();}));
     a.appendChild(button('Add to project dictionary','Add to dictionary',()=>{const n=normalizeSpellToken(word);projectSpellWords.add(n);send({type:'spellAddWord',word:n});closeModal();refreshSpellDecorations();},'primary'));
     a.appendChild(button('Cancel','Cancel',closeModal));box.appendChild(a);modal.appendChild(box);document.body.appendChild(modal);
@@ -1069,7 +1125,7 @@
     const a={uid:b.uid||'',fileRelative:b.fileRelative||model.editingFileRelative||''};
     switch(b.type){
       case 'paragraph':return schema.nodes.paragraph.create(a,astInlineToPm(b.inlines));
-      case 'section':return schema.nodes.heading.create({...a,level:b.level||1,command:b.command||'section',label:b.label||''},astInlineToPm(b.title));
+      case 'section':return schema.nodes.heading.create({...a,level:b.level??1,shortTitle:b.shortTitle??null,command:b.command||'section',label:b.label||''},astInlineToPm(b.title));
       case 'environment':return schema.nodes.theorem.create({...a,env:b.env||'theorem',optional:b.optional||'',label:b.label||'',theoremLike:b.theoremLike!==false},(b.blocks||[]).map(astBlockToPm).filter(Boolean));
       case 'list':{const t=b.ordered?schema.nodes.ordered_list:schema.nodes.bullet_list;const items=(b.items||[]).map(it=>schema.nodes.list_item.create(null,ensureListItemBlocks(it.blocks)));return t.create({...a,optional:b.optional||'',order:1},items);}
       case 'math':return schema.nodes.display_math.create({...a,latex:b.latex||'',env:b.env||'',delimiter:b.delimiter||'bracket',label:b.label||'',labelInBody:Boolean(b.labelInBody)});
@@ -1082,7 +1138,7 @@
     }
   }
   function ensureListItemBlocks(blocks){let xs=(blocks||[]).map(astBlockToPm).filter(Boolean);if(!xs.length||xs[0].type!==schema.nodes.paragraph)xs.unshift(schema.nodes.paragraph.create(null));return xs;}
-  function astInlineToPm(nodes,marks=[]){const out=[];for(const n of nodes||[]){if(n.type==='text'){if(n.text)out.push(schema.text(n.text,marks));continue;}if(n.type==='mark'){const mt=markTypeFor(n.mark);const m=mt?.create({command:n.mark||defaultMarkCommand(mt)});out.push(...astInlineToPm(n.children,m?[...marks,m]:marks));continue;}if(n.type==='math')out.push(schema.nodes.inline_math.create({latex:n.latex||'',delimiter:n.delimiter||'paren'},null,marks));else if(n.type==='reference')out.push(schema.nodes.reference.create({command:n.command||'ref',target:n.target||''},null,marks));else if(n.type==='citation')out.push(schema.nodes.citation.create({command:n.command||'cite',target:n.target||''},null,marks));else if(n.type==='label')out.push(schema.nodes.label.create({value:n.value||''},null,marks));else if(n.type==='raw')out.push(schema.nodes.raw_inline.create({latex:n.latex||''},null,marks));else if(n.type==='hard_break')out.push(schema.nodes.hard_break.create(null,null,marks));}return out;}
+  function astInlineToPm(nodes,marks=[]){const out=[];for(const n of nodes||[]){if(n.type==='text'){if(n.text)out.push(schema.text(n.text,marks));continue;}if(n.type==='mark'){const mt=markTypeFor(n.mark);const m=mt?.create({command:n.mark||defaultMarkCommand(mt)});out.push(...astInlineToPm(n.children,m?[...marks,m]:marks));continue;}if(n.type==='math')out.push(schema.nodes.inline_math.create({latex:n.latex||'',delimiter:n.delimiter||'paren'},null,marks));else if(n.type==='reference')out.push(schema.nodes.reference.create({command:n.command||'ref',target:n.target||''},null,marks));else if(n.type==='citation')out.push(schema.nodes.citation.create({command:n.command||'cite',target:n.target||''},null,marks));else if(n.type==='label')out.push(schema.nodes.label.create({value:n.value||''},null,marks));else if(n.type==='todo')out.push(schema.nodes.todo.create({body:n.body,options:n.options},null,marks));else if(n.type==='raw')out.push(schema.nodes.raw_inline.create({latex:n.latex||''},null,marks));else if(n.type==='hard_break')out.push(schema.nodes.hard_break.create(null,null,marks));}return out;}
   function markTypeFor(cmd){if(cmd==='textbf'||cmd==='bfseries')return schema.marks.strong;if(cmd==='emph'||cmd==='textit'||cmd==='itshape')return schema.marks.emphasis;if(cmd==='underline')return schema.marks.underline;if(cmd==='textsc')return schema.marks.smallcaps;if(cmd==='texttt')return schema.marks.code;return schema.marks.emphasis;}
   function defaultMarkCommand(t){return t===schema.marks.strong?'textbf':t===schema.marks.code?'texttt':t===schema.marks.underline?'underline':t===schema.marks.smallcaps?'textsc':'emph';}
 
@@ -1090,7 +1146,7 @@
   function pmBlockToAst(n){const a=n.attrs||{}, common={uid:a.uid||clientUid(n.type.name),fileRelative:a.fileRelative||model.editingFileRelative};
     switch(n.type.name){
       case 'paragraph':return{type:'paragraph',inlines:pmInlineToAst(n),...common};
-      case 'heading':return{type:'section',level:a.level,command:a.command||levelCommand(a.level),title:pmInlineToAst(n),label:a.label||'',...common};
+      case 'heading':return{type:'section',level:a.level,shortTitle:a.shortTitle,command:a.command||commandForLevel(a.level),title:pmInlineToAst(n),label:a.label||'',...common};
       case 'theorem':return{type:'environment',env:a.env,optional:a.optional||'',label:a.label||'',theoremLike:a.theoremLike!==false,blocks:pmChildrenBlocks(n),...common};
       case 'bullet_list':case 'ordered_list':{const items=[];n.forEach(it=>items.push({blocks:pmChildrenBlocks(it)}));return{type:'list',ordered:n.type.name==='ordered_list',env:n.type.name==='ordered_list'?'enumerate':'itemize',optional:a.optional||'',items,...common};}
       case 'display_math':return{type:'math',display:true,env:a.env||undefined,delimiter:a.delimiter||'bracket',latex:a.latex||'',label:a.label||'',labelInBody:Boolean(a.labelInBody),...common};
@@ -1102,7 +1158,7 @@
       default:return null;
     }}
   function pmChildrenBlocks(node){const out=[];node.forEach(n=>{const b=pmBlockToAst(n);if(b)out.push(b);});return out;}
-  function pmInlineToAst(node){const out=[];node.forEach(n=>{let atom;if(n.isText)atom={type:'text',text:n.text||''};else if(n.type.name==='inline_math')atom={type:'math',latex:n.attrs.latex||'',delimiter:n.attrs.delimiter||'paren'};else if(n.type.name==='reference')atom={type:'reference',command:n.attrs.command||'ref',target:n.attrs.target||''};else if(n.type.name==='citation')atom={type:'citation',command:n.attrs.command||'cite',target:n.attrs.target||''};else if(n.type.name==='label')atom={type:'label',value:n.attrs.value||''};else if(n.type.name==='raw_inline')atom={type:'raw',latex:n.attrs.latex||''};else if(n.type.name==='hard_break')atom={type:'hard_break'};if(!atom)return;for(let i=n.marks.length-1;i>=0;i--){const m=n.marks[i];atom={type:'mark',mark:m.attrs.command||defaultMarkCommand(m.type),children:[atom]};}out.push(atom);});return mergeTextAst(out);}
+  function pmInlineToAst(node){const out=[];node.forEach(n=>{let atom;if(n.isText)atom={type:'text',text:n.text||''};else if(n.type.name==='inline_math')atom={type:'math',latex:n.attrs.latex||'',delimiter:n.attrs.delimiter||'paren'};else if(n.type.name==='reference')atom={type:'reference',command:n.attrs.command||'ref',target:n.attrs.target||''};else if(n.type.name==='citation')atom={type:'citation',command:n.attrs.command||'cite',target:n.attrs.target||''};else if(n.type.name==='label')atom={type:'label',value:n.attrs.value||''};else if(n.type.name==='todo')atom={type:'todo',body:n.attrs.body,options:n.attrs.options};else if(n.type.name==='raw_inline')atom={type:'raw',latex:n.attrs.latex||''};else if(n.type.name==='hard_break')atom={type:'hard_break'};if(!atom)return;for(let i=n.marks.length-1;i>=0;i--){const m=n.marks[i];atom={type:'mark',mark:m.attrs.command||defaultMarkCommand(m.type),children:[atom]};}out.push(atom);});return mergeTextAst(out);}
 
   function syncDocument(){
     if(!view||!model||editGeneration===lastSyncedGeneration)return false;
@@ -1126,7 +1182,7 @@
 
   function run(command){if(!view)return;view.focus();command(view.state,view.dispatch,view);}
 
-  function updateSelection(){if(!view)return;scheduleSelectionPopover();lastSelection={from:view.state.selection.from,to:view.state.selection.to};const uid=uidAtSelection();const nodeType=view.state.selection.node?.type?.name||'';if(uid!==selectedUid||nodeType!==selectedNodeType){selectedUid=uid;selectedNodeType=nodeType;renderInspectorOnly();}}
+  function updateSelection(){if(!view)return;updateTodos?.(view.state);scheduleSelectionPopover();lastSelection={from:view.state.selection.from,to:view.state.selection.to};const uid=uidAtSelection();const nodeType=view.state.selection.node?.type?.name||'';if(uid!==selectedUid||nodeType!==selectedNodeType){selectedUid=uid;selectedNodeType=nodeType;renderInspectorOnly();}}
   function uidAtSelection(){const sel=view.state.selection;if(sel.node?.attrs?.uid)return sel.node.attrs.uid;const $p=sel.$from;for(let d=$p.depth;d>0;d--){const n=$p.node(d);if(n.attrs?.uid)return n.attrs.uid;}return null;}
   function findPmNodeByUidInDoc(doc,uid){let found=null;doc?.descendants((n,pos)=>{if(n.attrs?.uid===uid){found={node:n,pos};return false;}return true;});return found;}
   function findPmNodeByUid(uid){return findPmNodeByUidInDoc(view?.state.doc,uid);}
@@ -1148,6 +1204,81 @@
     return{from:a,to:Math.max(a,b)};
   }
   function refreshCommentHighlight(){if(view)view.dispatch(view.state.tr.setMeta('paperDesignerCommentHighlight',activeCommentId||''));}
+  function jumpToTodo(entry) {
+    if (entry.file === model.editingFileRelative) return selectTodo(entry.index);
+    pendingTodoIndex = entry.index;
+    sendAfterEdits({ type:'loadFile', fileRelative:entry.file });
+  }
+
+  function selectTodo(index) {
+    const { NodeSelection } = PM['prosemirror-state'];
+    let target;
+    view.state.doc.descendants((node, pos) => {
+      if (node.type === schema.nodes.todo && index-- === 0) target = pos;
+    });
+    if (target == null) return;
+    view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, target)).scrollIntoView());
+    view.focus();
+  }
+
+  function editTodo(pos, original = null) {
+    if (modal || !view) return;
+    const editor = view;
+    const doc = view.state.doc;
+    const box = el('div', 'modal compact-editor-modal todo-dialog');
+    box.appendChild(h('h3', '', original ? 'Edit TODO' : 'Add TODO'));
+    const input = document.createElement('textarea');
+    const body = original?.attrs.body || '';
+    const raw = escapeText(todoText(body)) !== body;
+    input.value = todoText(body);
+    input.placeholder = 'What needs to be done?';
+    input.setAttribute('aria-label', 'TODO text');
+    if (raw) box.appendChild(h('p', 'muted', 'This TODO contains LaTeX. Edit its source below.'));
+    box.appendChild(input);
+
+    const apply = remove => {
+      closeModal();
+      if (view !== editor || view.state.doc !== doc) {
+        showNotice('Paper changed', 'Reopen the TODO at the desired position.');
+        return;
+      }
+      // Each dialog action must be independently undoable, even in quick succession.
+      const tr = PM['prosemirror-history'].closeHistory(view.state.tr);
+      if (remove) {
+        tr.delete(pos, pos + original.nodeSize);
+      } else {
+        const text = raw ? input.value : escapeText(input.value.trim().replace(/\s*\n\s*/g, ' '));
+        const note = schema.nodes.todo.create({ ...original?.attrs, body:text }, null, original?.marks);
+        if (original) tr.replaceWith(pos, pos + original.nodeSize, note);
+        else if (doc.resolve(pos).parent.inlineContent) tr.insert(pos, note);
+        else {
+          // A click between blocks has no inline parent yet.
+          tr.insert(pos, schema.nodes.paragraph.create(null, note));
+          pos++;
+        }
+        // Resume writing after the note so typing cannot overwrite it.
+        tr.setSelection(PM['prosemirror-state'].TextSelection.create(tr.doc, pos + note.nodeSize));
+      }
+      view.dispatch(tr.scrollIntoView());
+      view.dispatch(PM['prosemirror-history'].closeHistory(view.state.tr));
+      if (rightTab !== 'todos') switchRightTab('todos');
+      view.focus();
+    };
+    const actions = el('div', 'modal-actions');
+    if (original) actions.appendChild(button('Delete TODO', 'Delete TODO', () => apply(true), 'danger'));
+    const save = button(original ? 'Save' : 'Add TODO', 'Save TODO', () => apply(false), 'primary');
+    const validate = () => { save.disabled = !input.value.trim(); };
+    validate();
+    input.oninput = validate;
+    input.onkeydown = e => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); save.click(); }
+    };
+    actions.append(button('Cancel', 'Cancel', cancelModal), save);
+    box.appendChild(actions);
+    mountModal(box);
+    input.focus();
+  }
+
   function focusCommentById(id){
     const t=(model?.comments||[]).find(x=>x.id===id);if(!t)return;
     activeCommentId=id;rightTab='comments';document.querySelector('.shell')?.classList.add('sidebar-open');
@@ -1162,12 +1293,14 @@
 
 
   function buildRight() {
+    updateTodos = null;
     const r = el('aside', 'right');
     r.setAttribute('aria-label', 'Paper sidebar');
     const tabs = el('div', 'sidebar-tabs');
     tabs.setAttribute('role', 'tablist');
     for (const [id, label] of [
       ['comments', 'Comments'],
+      ['todos', 'TODOs'],
       ['object', 'Object'],
       ['page', 'Page'],
     ]) {
@@ -1190,7 +1323,13 @@
     const content = el('div', 'sidebar-content');
     content.setAttribute('role', 'tabpanel');
     r.appendChild(content);
-    if (rightTab === 'page') {
+    if (rightTab === 'todos') {
+      updateTodos = createTodoSidebar(content, {
+        model, collapsed:collapsedTodos, jump:jumpToTodo,
+        add:()=>editTodo(view.state.selection.head),
+      });
+      updateTodos(view.state);
+    } else if (rightTab === 'page') {
       content.appendChild(h('h3', 'sidebar-title', 'Page settings'));
       content.appendChild(h('p', 'muted', 'Adjust your writing canvas.'));
       const settings = el('div', 'editor-settings');
@@ -1240,6 +1379,11 @@
   function renderRightOnly(){const old=document.querySelector('.right');if(old)old.replaceWith(buildRight());}
   function renderProperties(p){
     const atom=view?.state.selection?.node;
+    if(atom?.type.name==='todo'){
+      p.appendChild(h('div','property-type','TODO'));
+      p.appendChild(button('Edit TODO','Edit TODO',()=>editTodo(view.state.selection.from,atom)));
+      return;
+    }
     if(atom&&isEditableAtom(atom)){
       const label=atom.type.name==='inline_math'?'Inline mathematics':atom.type.name==='display_math'?'Display mathematics':atom.type.name==='algorithm'?'Algorithm':atom.type.name==='table'?'Table':atom.type.name==='raw_inline'?'Raw inline LaTeX':atom.type.name==='raw_block'?'Raw LaTeX':atom.type.name==='reference'?'Reference':'Citation';
       p.appendChild(h('div','property-type',label));
@@ -1251,12 +1395,12 @@
     const b=hit;if(!atom||!isEditableAtom(atom))p.appendChild(h('div','property-type',prettyType(b)));
     if(['section','environment','math','figure'].includes(b.type))p.appendChild(propertyInput('Label',b.label||'',v=>sendAfterEdits({type:'updateString',uid:b.uid,field:'label',value:v})));
     if(b.type==='section'){
-      p.appendChild(propertySelect('Heading type',String(b.level||1),[
-        ['1','Section'],['2','Subsection'],['3','Subsubsection'],['4','Paragraph'],['5','Subparagraph']
+      p.appendChild(propertySelect('Heading type',String(b.level??1),[
+        ['0','Chapter'],['1','Section'],['2','Subsection'],['3','Subsubsection'],['4','Paragraph'],['5','Subparagraph']
       ],v=>changeHeadingType(b.uid,Number(v))));
     }
     if(b.type==='environment'){
-      const defs=[...(model?.theoremDefinitions||[])];
+      const defs=[...(model?.theoremDefinitions||[]),{env:'quote'},{env:'quotation'}];
       if(!defs.some(d=>d.env===b.env))defs.push({env:b.env,displayName:theoremDisplayName(b.env)});
       const seen=new Set();
       const envOptions=defs.filter(d=>d?.env&&!seen.has(d.env)&&seen.add(d.env)).map(d=>[d.env,d.displayName||humanEnv(d.env)]);
@@ -1265,7 +1409,7 @@
         if(v==='__custom__')openTextModal('Environment type',b.env||'',x=>{const next=String(x||'').trim();if(next)changeTheoremType(b.uid,next);},{saveLabel:'Apply',compact:true});
         else changeTheoremType(b.uid,v);
       },{allowCustom:true}));
-      p.appendChild(propertyInput('Name / optional title',b.optional||'',v=>sendAfterEdits({type:'updateString',uid:b.uid,field:'optional',value:v})));
+      if(!isQuote(b.env))p.appendChild(propertyInput('Name / optional title',b.optional||'',v=>sendAfterEdits({type:'updateString',uid:b.uid,field:'optional',value:v})));
     }
     if(b.type==='figure' && selected.node.attrs.drawio)
       p.appendChild(button('Edit in Draw.io','Open the editable diagram beside the paper',()=>sendAfterEdits({type:'openDrawio',uid:b.uid})));
@@ -1520,7 +1664,7 @@
     const html=event.clipboardData.getData('text/html')||'';
     // ProseMirror's DOM parser can reconstruct our semantic inline nodes when
     // the rich clipboard payload still contains Paper Designer data attributes.
-    if(/data-pd-node=["'](?:inline-math|reference|citation|raw-inline|label)["']/.test(html))return false;
+    if(/data-pd-node=["'](?:inline-math|reference|citation|raw-inline|label|todo)["']/.test(html))return false;
     const text=event.clipboardData.getData('text/plain')||'';
     if(!text||!containsInlineMathSyntax(text))return false;
     const sel=view.state.selection;
@@ -1567,6 +1711,7 @@
       case 'reference':return `\\${node.attrs.command||'ref'}{${node.attrs.target||''}}`;
       case 'citation':return `\\${node.attrs.command||'cite'}{${node.attrs.target||''}}`;
       case 'label':return `\\label{${node.attrs.value||''}}`;
+      case 'todo':return todoLatex(node.attrs);
       case 'raw_inline':case 'raw_block':return node.attrs.latex||'';
       case 'hard_break':return '\n';
       case 'display_math':return node.attrs.env?`\\begin{${node.attrs.env}}\n${node.attrs.latex||''}\n\\end{${node.attrs.env}}`:`\\[\n${node.attrs.latex||''}\n\\]`;
@@ -1881,6 +2026,7 @@
   function isEditableAtom(n){return Boolean(n&&['inline_math','display_math','algorithm','table','raw_inline','raw_block','reference','citation'].includes(n.type?.name));}
   function editSelectedAtomOrBlock(){if(!view)return;const sel=view.state.selection;if(sel.node&&isEditableAtom(sel.node))editNodeAt(sel.node,sel.from);}
   function editNodeAt(n,pos){
+    if(n.type.name==='todo')return editTodo(pos,n);
     if(n.type.name==='inline_math'||n.type.name==='display_math')return openEquationEditor(n,pos);
     if(n.type.name==='algorithm')return openTextModal('Edit algorithm LaTeX',n.attrs.latex||'',v=>{const meta=algorithmMetadataFromLatex(v);view.dispatch(view.state.tr.setNodeMarkup(pos,undefined,{...n.attrs,latex:v,caption:meta.caption,label:meta.label,displayText:algorithmDisplayFromLatex(v)}));},{saveLabel:'Apply',latex:true,large:true});
     if(n.type.name==='table')return openTextModal('Edit table LaTeX',n.attrs.latex||'',v=>{const meta=tableMetadataFromLatex(v);view.dispatch(view.state.tr.setNodeMarkup(pos,undefined,{...n.attrs,...meta,latex:v}));},{saveLabel:'Apply',latex:true,large:true});
@@ -1917,7 +2063,9 @@
   }
   function openBlockCommandMenu(){
     const items=[
-      {label:'Section',detail:'Top-level heading',value:{kind:'section',level:1}},
+      {label:'Chapter',detail:'Book or report chapter',value:{kind:'section',level:0}},
+      {label:'Quote',detail:'Indented quotation',value:{kind:'quote'}},
+      {label:'Section',detail:'Section heading',value:{kind:'section',level:1}},
       {label:'Subsection',detail:'Second-level heading',value:{kind:'section',level:2}},
       {label:'Subsubsection',detail:'Third-level heading',value:{kind:'section',level:3}},
       {label:'Paragraph',detail:'Ordinary prose block',value:{kind:'paragraph'}},
@@ -1959,14 +2107,14 @@
 
   function changeHeadingType(uid,level){
     if(!view)return;const f=findPmNodeByUid(uid);if(!f||f.node.type!==schema.nodes.heading)return;
-    const nextLevel=Math.max(1,Math.min(5,Number(level)||1));
-    const attrs={...f.node.attrs,level:nextLevel,command:levelCommand(nextLevel)};
+    const nextLevel=Math.max(0,Math.min(5,Number(level)));
+    const attrs={...f.node.attrs,level:nextLevel,command:commandForLevel(nextLevel)+(f.node.attrs.command.endsWith('*')?'*':'')};
     view.dispatch(view.state.tr.setNodeMarkup(f.pos,undefined,attrs).scrollIntoView());view.focus();
   }
   function changeTheoremType(uid,env){
     if(!view)return;const f=findPmNodeByUid(uid);if(!f||f.node.type!==schema.nodes.theorem)return;
     const next=String(env||'').trim();if(!next)return;
-    const attrs={...f.node.attrs,env:next,theoremLike:true};
+    const attrs={...f.node.attrs,env:next,theoremLike:!isQuote(next)};
     view.dispatch(view.state.tr.setNodeMarkup(f.pos,undefined,attrs).scrollIntoView());view.focus();
   }
 
@@ -1994,9 +2142,8 @@
   function theoremDefinition(env){return (model?.theoremDefinitions||[]).find(d=>d?.env===env)||null;}
   function theoremDisplayName(env){return BUILTIN_THEOREM_NAMES[env]||theoremDefinition(env)?.displayName||humanEnv(env);}
   function environmentDisplayName(b){const base=theoremDisplayName(b.env),num=b.label&&model?.references?.[b.label];return num?`${base} ${num}`:base;}
-  function prettyType(b){if(b.type==='section')return['','Section','Subsection','Subsubsection','Paragraph heading','Subparagraph'][b.level]||'Section';if(b.type==='environment')return theoremDisplayName(b.env);if(b.type==='algorithm')return 'Algorithm';if(b.type==='table')return 'Table';if(b.type==='list')return b.ordered?'Enumerate':'Itemize';return String(b.type||'Object').replace(/_/g,' ').replace(/^./,x=>x.toUpperCase());}
+  function prettyType(b){if(b.type==='section')return['Chapter','Section','Subsection','Subsubsection','Paragraph heading','Subparagraph'][b.level]||'Section';if(b.type==='environment')return theoremDisplayName(b.env);if(b.type==='algorithm')return 'Algorithm';if(b.type==='table')return 'Table';if(b.type==='list')return b.ordered?'Enumerate':'Itemize';return String(b.type||'Object').replace(/_/g,' ').replace(/^./,x=>x.toUpperCase());}
   function humanEnv(s){return String(s||'environment').replace(/\*/g,'').replace(/(^|[_-])\w/g,x=>x.replace(/[_-]/,' ').toUpperCase());}
-  function levelCommand(l){return({1:'section',2:'subsection',3:'subsubsection',4:'paragraph',5:'subparagraph'})[l]||'section';}
   function clientUid(stem){return `${model?.editingFileRelative||'file'}::pm-${stem}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,7)}`;}
 
   function mathRenderKey(n){

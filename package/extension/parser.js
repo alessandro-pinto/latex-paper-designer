@@ -2,9 +2,8 @@
 
 const path = require('path');
 
-const SECTION_COMMANDS = new Map([
-  ['section', 1], ['subsection', 2], ['subsubsection', 3], ['paragraph', 4], ['subparagraph', 5]
-]);
+const { headingCommands, isQuote } = require('./media/latex');
+const SECTION_COMMANDS = new Map(headingCommands.map((command, level) => [command, level]));
 const THEOREM_ENVS = new Set(['theorem','lemma','proposition','corollary','definition','example','remark','proof','assumption','axiom','conjecture','claim']);
 const DEFAULT_THEOREM_DEFINITIONS = [...THEOREM_ENVS].map(env => ({ env, displayName: env.replace(/(^|[_-])\w/g, x => x.replace(/[_-]/, ' ').toUpperCase()), numbered: env !== 'proof', sharedCounter: '', within: '', source: 'builtin' }));
 const MATH_ENVS = new Set(['equation','equation*','align','align*','gather','gather*','multline','multline*','flalign','flalign*','alignat','alignat*']);
@@ -25,6 +24,13 @@ function readGroup(text, start, open = '{', close = '}') {
     const ch = text[i];
     if (escaped) { escaped = false; continue; }
     if (ch === '\\') { escaped = true; continue; }
+    // A brace group can protect a closing bracket in an optional argument.
+    if (open === '[' && ch === '{') {
+      const nested = readGroup(text, i);
+      if (!nested) return null;
+      i = nested.end - 1;
+      continue;
+    }
     if (ch === open) depth++;
     else if (ch === close) {
       depth--;
@@ -63,7 +69,7 @@ function extractEnvironment(text, pos) {
   let bodyStart = end;
   let optional = null;
   let cursor = skipSpace(text, end);
-  if (text[cursor] === '[') { optional = readGroup(text, cursor, '[', ']'); if (optional) bodyStart = optional.end; }
+  if (!isQuote(env) && text[cursor] === '[') { optional = readGroup(text, cursor, '[', ']'); if (optional) bodyStart = optional.end; }
   const re = new RegExp('\\\\(begin|end)\\s*\\{' + escapeRegex(env) + '\\}', 'g');
   re.lastIndex = bodyStart;
   let depth = 1;
@@ -249,7 +255,7 @@ function parseBlocks(text, options = {}) {
     const cmd = readCommand(text, i);
     if (cmd && SECTION_COMMANDS.has(cmd.name.replace(/\*$/, ''))) {
       const baseName = cmd.name.replace(/\*$/, '');
-      const { arg, end } = readCommandArgument(text, cmd.end);
+      const { arg, end, optional } = readCommandArgument(text, cmd.end);
       if (arg) {
         let j = skipSpace(text, end);
         let label = '';
@@ -258,7 +264,7 @@ function parseBlocks(text, options = {}) {
           const la = readCommandArgument(text, lc.end).arg;
           if (la) { label = la.value.trim(); j = la.end; }
         }
-        blocks.push({ type: 'section', level: SECTION_COMMANDS.get(baseName), command: cmd.name, title: parseInline(arg.value), label });
+        blocks.push({ type: 'section', level: SECTION_COMMANDS.get(baseName), command: cmd.name, shortTitle: optional?.value ?? null, title: parseInline(arg.value), label });
         i = j;
         continue;
       }
@@ -306,7 +312,7 @@ function parseEnvironment(env, options = {}) {
   if (TABLE_ENVS.has(name)) return parseTable(env);
   if (ALGORITHM_ENVS.has(name)) return parseAlgorithm(env);
   const theoremEnvs = options.theoremEnvs || THEOREM_ENVS;
-  if (theoremEnvs.has(name) || name === 'abstract') {
+  if (theoremEnvs.has(name) || name === 'abstract' || isQuote(name)) {
     // Only a leading label belongs unambiguously to this environment. Leave
     // later labels in place so a nested equation keeps its own reference.
     const { body, label } = /^\s*\\label\s*\{/.test(env.body)
@@ -574,6 +580,15 @@ function parseInline(text) {
       const c = readCommand(text, i);
       if (!c) { buf += text[i++]; continue; }
       const name = c.name.replace(/\*$/, '');
+      if (c.name === 'todo') {
+        const { optional, arg } = readCommandArgument(text, c.end);
+        if (arg) {
+          flush();
+          out.push({ type: 'todo', options: optional?.value ?? null, body: arg.value });
+          i = arg.end;
+          continue;
+        }
+      }
       if (['emph','textit','textbf','texttt','underline','textsc'].includes(name)) {
         const a = readCommandArgument(text, c.end).arg;
         if (a) { flush(); out.push({ type: 'mark', mark: name === 'textit' ? 'emph' : name, children: parseInline(a.value) }); i = a.end; continue; }

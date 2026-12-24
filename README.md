@@ -23,10 +23,12 @@ If you installed the earlier local VSIX, disable or uninstall `local-research-to
 ## Working with a project
 
 - **Multiple files.** Use **Paper Designer: Set Root Document** to choose the main paper. Follow included files from the outline and file list.
+- **Chapters and quotes.** Edit chapter titles and quoted paragraphs directly. Use **Insert** or the slash menu to add a chapter or quote.
 - **Equations and symbols.** Define commands in your preamble, a project-local `.sty` package, or an included `.tex` file. MathJax previews common definitions and bold symbols such as `\bm{x}`. Check the compiled PDF for package-specific typesetting.
 - **Citations and references.** Search project bibliography files from **References**. Compile to refresh label numbers from the auxiliary file.
 - **Comments.** Select a passage and choose **Comment**. Threads live in `.paper-designer/comments.json` alongside the project.
-- **Diagrams.** Choose **Insert → Draw.io diagram**, edit beside the paper, then save. Double-click the figure to reopen it. Install Draw.io Integration by hediet for editing and Draw.io Desktop for PDF export. Include `\usepackage{graphicx}` in your preamble.
+- **TODOs.** Right-click in the paper and choose **Add TODO**. The **TODOs** tab follows the cursor and groups tasks by chapter and section across files. Notes are saved as `\todo[inline]{...}` and appear in the PDF by default. See [how to hide TODOs before sharing](package/extension/README.md#todos).
+- **Diagrams.** Choose **Insert → Draw.io diagram**, enter a filename such as `system-architecture`, then press Enter. Edit beside the paper and save. Double-click the figure to reopen it. Install Draw.io Integration by hediet for editing and Draw.io Desktop for PDF export. Include `\usepackage{graphicx}` in your preamble.
 
 ## Source and backups
 

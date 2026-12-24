@@ -17,24 +17,37 @@ If you installed the earlier local VSIX, disable or uninstall `local-research-to
 ## Working with a project
 
 - **Multiple files.** Use **Paper Designer: Set Root Document** to choose the main paper. Follow included files from the outline and file list.
+- **Chapters and quotes.** Edit `\chapter` and `\chapter*` titles, including chapters with a short table of contents title. Use a document class that supports chapters, such as `book` or `report`. Both `quote` and `quotation` display as indented, editable text. Use **Insert** or the slash menu to add a chapter or quote.
 - **Equations and symbols.** Define commands in your preamble, a project-local `.sty` package, or an included `.tex` file. MathJax previews common definitions and bold symbols such as `\bm{x}`. Check the compiled PDF for package-specific typesetting.
 - **Citations and references.** Search project bibliography files from **References**. Compile to refresh label numbers from the auxiliary file.
 - **Comments.** Select a passage and choose **Comment**. Threads live in `.paper-designer/comments.json` alongside the project.
 
+## TODOs
+
+Right-click at the position where you want a task and choose **Add TODO**, or place the cursor and choose **+ TODO** in the **TODOs** tab. No text selection is needed. Click a shaded note in the paper to change or delete it.
+
+The **TODOs** tab groups tasks under collapsible chapters and sections, including those in files loaded with `\input` and `\include`. The highlight follows the cursor. Click a task to jump to its position.
+
+Paper Designer saves each new task in the manuscript as `\todo[inline]{Check this proof}`. It adds `\usepackage{todonotes}` to the root preamble on first use if it finds no existing package or definition. Install `todonotes` in your TeX distribution to compile. If you're editing a standalone fragment, add the package to its parent document.
+
+**TODOs appear in the PDF by default.** To hide them in the PDF, load the package with `\usepackage[disable]{todonotes}`. The tasks remain visible in the designer and the shared LaTeX source.
+
 ## Draw.io diagrams
 
-Choose **Insert → Draw.io diagram** or type `/` in an empty paragraph and search for Draw.io. The diagram opens beside the paper. Save it with Ctrl+S or Cmd+S. Double-click the image to edit it again, or use **Edit in Draw.io** in the Object tab. The caption stays editable in the paper.
+Choose **Insert → Draw.io diagram** or type `/` in an empty paragraph and search for Draw.io. Enter a filename such as `system-architecture` and press Enter. Paper Designer adds the extensions automatically and checks both filenames. If either file exists, choose another name. Press Escape to cancel without creating any files.
+
+The diagram opens beside the paper. Save it with Ctrl+S or Cmd+S. Double-click the image to edit it again, or use **Edit in Draw.io** in the Object tab. The caption stays editable in the paper.
 
 Install **Draw.io Integration** by hediet (`hediet.vscode-drawio`) in VS Code for editing and **Draw.io Desktop** for PDF export. If the extension cannot find Desktop, set `latexPaperDesigner.drawioPath` in User Settings to the full path of the executable. Use `\usepackage{graphicx}` in the paper's preamble. New Article includes it.
 
-Paper Designer creates `figures/diagram.drawio.svg` and generates `figures/diagram.drawio.pdf`. Later diagrams get numbered filenames. The figure uses standard LaTeX.
+For `system-architecture`, Paper Designer creates `figures/system-architecture.drawio.svg` and generates `figures/system-architecture.drawio.pdf`. The figure uses standard LaTeX.
 
 ```latex
 \begin{figure}[t]
 \centering
-\includegraphics[width=0.8\linewidth]{figures/diagram.drawio.pdf}
-\caption{Diagram}
-\label{fig:diagram}
+\includegraphics[width=0.8\linewidth]{figures/system-architecture.drawio.pdf}
+\caption{System Architecture}
+\label{fig:system-architecture}
 \end{figure}
 ```
 

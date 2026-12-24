@@ -60,3 +60,76 @@ test('duplicate or foreign IDs cannot silently redirect an object command', () =
     assert.deepEqual(file.blocks, []);
   }
 });
+
+test('chapters, short titles and quote paragraphs round-trip without raw environments', () => {
+  const source = String.raw`\chapter[Intro]{Introduction to $x$}
+\label{ch:start}
+
+\begin{quote}
+[First] Some \emph{quoted} words.
+
+Two paragraphs, with $x+y$.
+\end{quote}
+
+\chapter*{Notes}
+
+\begin{quotation}
+Another quote.
+\end{quotation}`;
+  const blocks = parseBlocks(source);
+  assert.deepEqual(blocks.map(b => b.type), ['section', 'environment', 'section', 'environment']);
+  assert.equal(blocks[0].level, 0);
+  assert.equal(blocks[0].label, 'ch:start');
+  assert.equal(blocks[1].theoremLike, false);
+  assert.equal(blocks[1].blocks.length, 2);
+  assert.equal(blocks[1].blocks[0].inlines[1].mark, 'emph');
+  assert.equal(serializeBlocks(blocks), source);
+  assert.equal(parseBlocks('Prose\n\\chapter{Next}')[1].level, 0);
+});
+
+test('TODO options, nested LaTeX, adjacent notes and escaped plain text survive serialization', () => {
+  const { escapeText, todoText } = require('../package/extension/media/latex');
+  const text = 'Check 5% & $4 #1 under_score {here} ~ ^ \\';
+  const source = String.raw`Start\todo[inline]{${escapeText(text)}}\todo[color=red,inline]{Check \emph{this} $x$}end.
+
+\todo{No options}`;
+  const blocks = parseBlocks(source);
+  const note = blocks[0].inlines[1];
+  assert.equal(note.type, 'todo');
+  assert.equal(todoText(note.body), text);
+  assert.equal(blocks[0].inlines[2].options, 'color=red,inline');
+  assert.equal(serializeBlocks(blocks), source);
+  assert.equal(serializeBlocks(parseBlocks('\\todo[inline]')), '\\todo[inline]');
+  const caption = '\\todo[inline,caption={case ]}]{Check}';
+  assert.equal(parseBlocks(caption)[0].inlines[0].type, 'todo');
+  assert.equal(serializeBlocks(parseBlocks(caption)), caption);
+});
+
+test('first TODO enables todonotes once and respects local preamble definitions', async () => {
+  const { buildProject, todoFiles, todoPreamble } = require('../package/extension/projectModel');
+  const path = require('node:path');
+  for (const declarations of ['', '\\RequirePackage[disable]{todonotes}', '\\newcommand{\\todo}[2][]{#2}']) {
+    const files = new Map([
+      [path.resolve('main.tex'), '\\documentclass{book}\n% \\usepackage{todonotes}\n\\usepackage{mydefs}\n\\begin{document}\n\\chapter{First}\n\\input{part}\n\\end{document}'],
+      [path.resolve('mydefs.sty'), declarations],
+      [path.resolve('part.tex'), '\\section{Proof}\nText.'],
+    ]);
+    const project = await buildProject(path.resolve('main.tex'), async p => ({text:files.get(p)}), p => files.has(p));
+    const file = project.files.get(path.resolve('part.tex'));
+    const blocks = parseBlocks(String.raw`\section{Proof}
+\begin{quote}
+\emph{Test \todo[inline]{Verify}}
+\end{quote}
+\begin{itemize}
+\item Second \todo[inline]{Check}
+\end{itemize}`);
+    const preamble = todoPreamble(project, file.blocks, blocks);
+    if (declarations) assert.equal(preamble, null);
+    else assert.ok(preamble.endsWith('\\usepackage{todonotes}\n\\begin{document}'));
+    assert.equal(todoPreamble(project, blocks, blocks), null);
+    file.blocks = blocks;
+    const [main, part] = todoFiles(project);
+    assert.equal(main.entries[1].target, 'part.tex');
+    assert.deepEqual(part.entries.slice(1).map(e => e.body), ['Verify','Check']);
+  }
+});

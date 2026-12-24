@@ -1,5 +1,7 @@
 'use strict';
 
+const { commandForLevel, escapeText, todoLatex } = require('./media/latex');
+
 function serializeInline(nodes) {
   return (nodes || []).map(n => {
     switch (n.type) {
@@ -12,6 +14,7 @@ function serializeInline(nodes) {
       case 'reference': return `\\${n.command || 'ref'}{${n.target || ''}}`;
       case 'citation': return `\\${n.command || 'cite'}{${n.target || ''}}`;
       case 'label': return `\\label{${n.value || ''}}`;
+      case 'todo': return todoLatex(n);
       case 'hard_break': return '\\\\';
       case 'raw': return n.latex || '';
       default: return '';
@@ -19,24 +22,13 @@ function serializeInline(nodes) {
   }).join('');
 }
 
-function escapeText(s) {
-  // Text nodes represent literal prose. Preserve whitespace, but escape characters
-  // that would otherwise acquire LaTeX meaning. Existing macros live in raw nodes.
-  return String(s)
-    .replace(/\\/g, '\\textbackslash{}')
-    .replace(/([%&#_$])/g, '\\$1')
-    .replace(/\{/g, '\\{')
-    .replace(/\}/g, '\\}')
-    .replace(/\^/g, '\\^{}')
-    .replace(/~/g, '\\~{}');
-}
-
 function serializeBlocks(blocks, indent = '') {
   const chunks = [];
   for (const b of blocks || []) {
     switch (b.type) {
       case 'section': {
-        let s = `\\${b.command || commandForLevel(b.level)}{${serializeInline(b.title)}}`;
+        const short = b.shortTitle == null ? '' : `[${b.shortTitle}]`;
+        let s = `\\${b.command || commandForLevel(b.level)}${short}{${serializeInline(b.title)}}`;
         if (b.label) s += `\n\\label{${b.label}}`;
         chunks.push(s);
         break;
@@ -108,10 +100,6 @@ function serializeFile(file) {
   const trailer = file.trailer || '\\end{document}\n';
   const spacer = body ? `\n\n${body}\n\n` : '\n\n';
   return `${pre}${spacer}${trailer.startsWith('\\end') ? trailer : '\\end{document}\n'}`;
-}
-
-function commandForLevel(level) {
-  return ({1:'section',2:'subsection',3:'subsubsection',4:'paragraph',5:'subparagraph'})[level] || 'section';
 }
 
 function replaceMetadataCommand(preamble, name, value) {

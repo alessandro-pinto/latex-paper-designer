@@ -6,9 +6,10 @@ const fs = require('fs');
 const fsp = fs.promises;
 const cp = require('child_process');
 const crypto = require('crypto');
+const { commandForLevel, isQuote } = require('./media/latex');
 const { parseLatexFile, collectLabels, extractGraphicPaths } = require('./parser');
 const { serializeFile, serializeBlocks, replaceMetadataCommand } = require('./serializer');
-const { buildProject, flattenVisual, findBlock, newUid, reanchorComments, projectRelative, walkBlocks, assignUids, replaceEditorBlocks } = require('./projectModel');
+const { buildProject, flattenVisual, todoFiles, todoPreamble, findBlock, newUid, reanchorComments, projectRelative, walkBlocks, assignUids, replaceEditorBlocks } = require('./projectModel');
 const { loadComments, saveComments, newThread } = require('./comments');
 const { readAuxLabels } = require('./referenceResolver');
 const { loadBibliography } = require('./bibliography');
@@ -17,7 +18,7 @@ const { assertSourcePreservingBlocksRetained, assertSerializedSourcePreserved } 
 const { writeDiagnosticReport, summarizeMessage } = require('./diagnostics');
 const { PAPER_DESIGNER_MATHJAX_MACROS } = require('./mathjaxCompat');
 const { insertBlockAtAnchor } = require('./blockInsertion');
-const { createDiagram, diagramPaths, projectDiagrams, sourceStat, desktopCommand, ensureDiagramPdf } = require('./drawioSupport');
+const { createDiagram, promptForDiagram, diagramPaths, projectDiagrams, sourceStat, desktopCommand, ensureDiagramPdf } = require('./drawioSupport');
 
 const VIEW_TYPE = 'latexPaperDesigner.editor';
 
@@ -28,6 +29,11 @@ function activate(context) {
   context.subscriptions.push(vscode.window.registerCustomEditorProvider(VIEW_TYPE, provider, {
     webviewOptions: { retainContextWhenHidden: true },
     supportsMultipleEditorsPerDocument: false
+  }));
+
+  context.subscriptions.push(vscode.commands.registerCommand('latexPaperDesigner.addTodo', () => {
+    const panel = Array.from(provider.panels).find(panel => panel.active);
+    if (panel) return panel.webview.postMessage({ type: 'addTodo' });
   }));
 
   context.subscriptions.push(vscode.commands.registerCommand('latexPaperDesigner.openDesigner', async resource => {
@@ -215,7 +221,7 @@ class PaperDesignerProvider {
       // The left pane is an outline, not a second copy of the whole paper.
       // Sending/decorating every object twice was expensive for large papers.
       const blocks = flattenVisual(project)
-        .filter(b => b.type === 'section' && Number(b.level || 1) <= 3)
+        .filter(b => b.type === 'section' && Number(b.level ?? 1) <= 3)
         .map(b => ({ type:'section', uid:b.uid, fileRelative:b.fileRelative, level:b.level, command:b.command, title:b.title }));
       if (!project.files.has(path.resolve(editingFilePath))) editingFilePath = project.rootPath;
       const editingFile = project.files.get(path.resolve(editingFilePath)) || project.rootFile;
@@ -228,6 +234,7 @@ class PaperDesignerProvider {
         blocks,
         editingFileRelative: editingFile.relative,
         editingFileBlocks: editingBlocks,
+        todoFiles: todoFiles(project),
         prosemirrorReady: Boolean(pmRuntime),
         labels: project.labels,
         warnings: project.warnings,
@@ -264,11 +271,16 @@ class PaperDesignerProvider {
       for (const stale of all.slice(20)) await fsp.unlink(path.join(backupDir, stale)).catch(() => {});
     };
 
-    const writeFileModel = async file => {
-      const text = serializeFile(file);
+    const writeFileModel = async (file, previousPreamble = null) => {
       const uri = vscode.Uri.file(file.path);
       const doc = await vscode.workspace.openTextDocument(uri);
       const currentText = doc.getText();
+      // Adding a package for a note in a child file should leave the root
+      // document body byte-for-byte intact, including unsupported LaTeX.
+      if (previousPreamble !== null && !currentText.startsWith(previousPreamble))
+        throw new Error('The root preamble changed externally. Refresh the project before adding a TODO.');
+      const text = previousPreamble === null ? serializeFile(file)
+        : file.preamble + currentText.slice(previousPreamble.length);
       trace('write-attempt', `${file.relative}; current=${currentText.length}; next=${text.length}`);
       // Independent serializer barrier: source-preserving blocks must appear
       // verbatim in the outgoing text. If a future serializer forgets a case,
@@ -436,8 +448,21 @@ class PaperDesignerProvider {
             await postModel();
             break;
           }
-          replaceEditorBlocks(file, msg.blocks);
-          await writeFileModel(file);
+          const preamble = todoPreamble(project, file.blocks, msg.blocks);
+          const next = { ...file };
+          replaceEditorBlocks(next, msg.blocks);
+          if (preamble) {
+            const root = project.rootFile;
+            if (file === root) next.preamble = preamble;
+            else {
+              await writeFileModel({ ...root, preamble }, root.preamble);
+              root.preamble = preamble;
+              project.todoDefined = true;
+            }
+          }
+          await writeFileModel(next);
+          Object.assign(file, next);
+          if (preamble) project.todoDefined = true;
           refreshProjectDerived(project);
           comments = reanchorComments(project, comments);
           panel.webview.postMessage({ type:'saved', fileRelative: rel, generation: Number(msg.generation || 0) });
@@ -680,6 +705,8 @@ class PaperDesignerProvider {
   getHtml(webview, runtime) {
     const nonce = crypto.randomBytes(16).toString('hex');
     const script = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', 'pm-main.js'));
+    const latex = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', 'latex.js'));
+    const todos = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', 'todos.js'));
     const symbols = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', 'symbols.js'));
     const workspaceStyle = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', 'workspace.css'));
     const style = webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', 'styles.css'));
@@ -711,6 +738,8 @@ class PaperDesignerProvider {
       <body><div id="app"><div class="loading">Starting ProseMirror…</div></div>
       <script nonce="${nonce}">window.PaperDesignerSpellWordsUrl=${JSON.stringify(spellWords.toString())};window.MathJax={tex:{macros:${JSON.stringify(PAPER_DESIGNER_MATHJAX_MACROS)},inlineMath:[['\\\\(','\\\\)']],displayMath:[['\\\\[','\\\\]']]},svg:{fontCache:'local'}};</script>
       <script nonce="${nonce}" src="${mathjax}"></script>
+      <script nonce="${nonce}" src="${latex}"></script>
+      <script nonce="${nonce}" src="${todos}"></script>
       <script nonce="${nonce}" src="${symbols}"></script>
       <script nonce="${nonce}" src="${script}"></script>
       <script nonce="${nonce}" type="module">${loader}</script></body></html>`;
@@ -768,12 +797,13 @@ function createBlock(kind, fileRel, level) {
   const uid = newUid(fileRel, kind);
   switch (kind) {
     case 'section': {
-      const headingLevel = Math.max(1, Math.min(5, Number(level) || 1));
-      const headingName = ({1:'Section',2:'Subsection',3:'Subsubsection',4:'Paragraph',5:'Subparagraph'})[headingLevel];
+      const headingLevel = Math.max(0, Math.min(5, Number(level ?? 1)));
+      const headingName = ({0:'Chapter',1:'Section',2:'Subsection',3:'Subsubsection',4:'Paragraph',5:'Subparagraph'})[headingLevel];
       return { type:'section', level:headingLevel, command:commandForLevel(headingLevel), title:[{type:'text',text:`New ${headingName}`}], label:'', uid, fileRelative:fileRel };
     }
+    case 'quote': case 'quotation':
     case 'theorem': case 'definition': case 'lemma': case 'example': case 'remark': case 'proof':
-      return { type:'environment', env:kind, optional:'', label:'', theoremLike:true, blocks:[{type:'paragraph',inlines:[{type:'text',text:'Write here.'}],uid:newUid(fileRel,'paragraph'),fileRelative:fileRel}], uid, fileRelative:fileRel };
+      return { type:'environment', env:kind, optional:'', label:'', theoremLike:!isQuote(kind), blocks:[{type:'paragraph',inlines:[{type:'text',text:'Write here.'}],uid:newUid(fileRel,'paragraph'),fileRelative:fileRel}], uid, fileRelative:fileRel };
     case 'itemize': case 'enumerate': return { type:'list', ordered:kind==='enumerate', env:kind, items:[{blocks:[{type:'paragraph',inlines:[{type:'text',text:'First item'}],uid:newUid(fileRel,'paragraph'),fileRelative:fileRel}]}], uid, fileRelative:fileRel };
     case 'equation': return { type:'math', display:true, env:'equation', latex:'x = y', label:'', uid, fileRelative:fileRel };
     case 'figure': return { type:'figure', env:'figure', placement:'t', path:'', options:'width=0.8\\linewidth', caption:[{type:'text',text:'Figure caption'}], label:'', uid, fileRelative:fileRel };
@@ -814,7 +844,11 @@ async function openDiagram(pair) {
 
 async function addFigureAsset(rootDir, msg) {
   const diagram = pair => ({ pair, relative: pair.relative, stem: path.basename(pair.pdf, '.drawio.pdf') });
-  if (msg.type === 'createDrawio') return drawioAvailable() ? diagram(await createDiagram(rootDir)) : null;
+  if (msg.type === 'createDrawio') {
+    if (!drawioAvailable()) return null;
+    const pair = await promptForDiagram(rootDir, options => vscode.window.showInputBox(options));
+    return pair ? diagram(pair) : null;
+  }
   const figuresDir = path.join(rootDir, 'figures');
   let source;
   if (msg.type === 'chooseFigureFile') {
@@ -935,7 +969,6 @@ async function resolveRootUri(uri, interactive) {
 }
 
 function commandValueSimple(text,name){const re=new RegExp('\\\\'+name+'\\s*\\{([^}]*)\\}');return re.exec(text)?.[1]||'';}
-function commandForLevel(l){return ({1:'section',2:'subsection',3:'subsubsection',4:'paragraph',5:'subparagraph'})[l]||'section';}
 function isTexUri(uri){return Boolean(uri&&path.extname(uri.fsPath||'').toLowerCase()==='.tex');}
 function sanitizeFileName(name){const ext=path.extname(name).toLowerCase();const stem=path.basename(name,path.extname(name)).replace(/[^A-Za-z0-9._-]+/g,'-').replace(/^-+|-+$/g,'')||'figure';return `${stem}${ext}`;}
 async function uniqueFilePath(dir,name){const ext=path.extname(name),stem=path.basename(name,ext);let p=path.join(dir,name),i=2;while(fs.existsSync(p))p=path.join(dir,`${stem}-${i++}${ext}`);return p;}

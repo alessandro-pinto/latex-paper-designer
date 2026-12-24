@@ -116,6 +116,43 @@ function walkBlocks(blocks, fn, parent = null) {
   return true;
 }
 
+// Keep document order across includes without sending an entire second copy
+// of every paper and its image previews to the sidebar.
+function todoEntries(blocks, files) {
+  const entries = [];
+  function inline(nodes) {
+    if (!Array.isArray(nodes)) return;
+    for (const n of nodes) {
+      if (n.type === 'todo') entries.push({ type: 'todo', body: n.body });
+      if (n.type === 'mark') inline(n.children);
+    }
+  }
+  walkBlocks(blocks, b => {
+    if (b.type === 'section') {
+      entries.push({ type: 'section', level: b.level, uid: b.uid, title: plainInline(b.title) });
+    } else if (b.type === 'include' && files?.has(b.resolvedPath)) {
+      entries.push({ type: 'include', uid: b.uid, target: files.get(b.resolvedPath).relative });
+    }
+    inline(b.inlines || b.title || b.caption);
+  });
+  return entries;
+}
+
+function todoFiles(project) {
+  return Array.from(project.files.values(), file => ({
+    relative: file.relative, entries: todoEntries(file.blocks, project.files)
+  }));
+}
+
+function todoPreamble(project, before, after) {
+  const root = project.rootFile;
+  if (root.fragment || project.todoDefined) return null;
+  const hasTodo = blocks => todoEntries(blocks).some(entry => entry.type === 'todo');
+  if (!hasTodo(after) || hasTodo(before)) return null;
+  const updated = root.preamble.replace(/\\begin\s*\{document\}$/, '\\usepackage{todonotes}\n$&');
+  return updated === root.preamble ? null : updated;
+}
+
 function findBlock(project, uid) {
   let found = null;
   for (const file of project.files.values()) {
@@ -143,6 +180,7 @@ async function buildProject(rootPath, readSource, exists) {
   const theoremDefinitions = new Map(DEFAULT_THEOREM_DEFINITIONS.map(def => [def.env, { ...def }]));
   const mathMacros = new Map();
   const sourceCache = new Map();
+  let todoDefined = false;
 
   async function getSource(abs) {
     abs = path.resolve(abs);
@@ -161,12 +199,14 @@ async function buildProject(rootPath, readSource, exists) {
 
   async function scanPreamble(owner, text, stack) {
     const source = definitionSource(text);
+    if (/\\(?:(?:re)?newcommand\*?|providecommand|DeclareRobustCommand|def)\s*\{?\s*\\todo(?![A-Za-z@])/.test(source)) todoDefined = true;
     const relative = projectRelative(rootDir, owner);
     let start = 0;
     for (const imp of definitionImports(source)) {
       // Respect declaration order, including renewcommand after an import.
       absorbDefinitions(source.slice(start, imp.start));
       start = imp.end;
+      if (imp.isPackage && imp.targets.some(name => /^(?:todonotes|todo)(?:\.sty)?$/.test(name))) todoDefined = true;
       for (const target of imp.targets) {
         const resolve = imp.isPackage ? resolvePackage : resolveInclude;
         const childPath = await resolve(rootDir, owner, target, exists);
@@ -231,7 +271,7 @@ async function buildProject(rootPath, readSource, exists) {
   }
   const graphicPaths = extractGraphicPaths(rootFile?.preamble || '');
   return {
-    rootPath: root, rootDir, rootFile, files, labels, warnings, includeEdges, graphicPaths,
+    rootPath: root, rootDir, rootFile, files, labels, warnings, includeEdges, graphicPaths, todoDefined,
     theoremDefinitions: [...theoremDefinitions.values()], mathMacros: [...mathMacros.values()],
     definitionFiles: [...definitionFiles.values()], definitionIncludeEdges
   };
@@ -279,6 +319,6 @@ function reanchorComments(project, comments) {
 }
 
 module.exports = {
-  buildProject, flattenVisual, findBlock, walkBlocks, blockText, projectRelative,
+  buildProject, flattenVisual, todoFiles, todoPreamble, findBlock, walkBlocks, blockText, projectRelative,
   candidateIncludePaths, resolveInclude, assignUids, replaceEditorBlocks, newUid, reanchorComments
 };

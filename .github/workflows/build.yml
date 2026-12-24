@@ -31,7 +31,7 @@ jobs:
         run: |
           cd package/extension
           unzip -tq *.vsix
-          for file in *.js media/icon.png media/pm-main.js media/symbols.js media/mathjax/tex-svg-full.js media/mathjax/LICENSE.txt media/spell-words.txt media/SPELL_DICTIONARY_NOTICE.txt; do
+          for file in *.js media/icon.png media/pm-main.js media/latex.js media/todos.js media/symbols.js media/mathjax/tex-svg-full.js media/mathjax/LICENSE.txt media/spell-words.txt media/SPELL_DICTIONARY_NOTICE.txt; do
             unzip -p *.vsix "extension/$file" | cmp - "$file"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -58,18 +58,59 @@ async function sourceStat(pair) {
   return info;
 }
 
-async function createDiagram(root, name = 'diagram', data = starterDrawioSvg()) {
-  const dir = path.join(root, 'figures');
+async function writeDiagram(pair, data) {
+  const dir = path.dirname(pair.source);
   await fsp.mkdir(dir, { recursive: true });
   await checkDirectory(dir);
+  if (await stat(pair.pdf)) return null;
+  try {
+    await fsp.writeFile(pair.source, data, { flag: 'wx' });
+    return pair;
+  } catch (err) {
+    if (err.code === 'EEXIST') return null;
+    throw err;
+  }
+}
+
+async function promptForDiagram(root, showInputBox) {
+  await checkDirectory(path.join(root, 'figures'));
+  const paths = value => {
+    const stem = value.trim().replace(/\.(?:drawio(?:\.(?:svg|pdf))?|svg|pdf)$/i, '');
+    return diagramPaths(root, `figures/${stem}.drawio.pdf`);
+  };
+  const validateInput = async value => {
+    if (!value.trim()) return 'Enter a diagram name.';
+    const pair = paths(value);
+    if (!pair) return 'Start with a letter or number and use only letters, numbers, dots, hyphens and underscores.';
+    const filename = path.basename(pair.source);
+    if (filename.length > 255) return 'Choose a shorter diagram name.';
+    if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(filename)) return 'This filename is reserved on Windows.';
+    if (await stat(pair.source) || await stat(pair.pdf)) return 'That diagram name is already in use. Choose another name.';
+    return undefined;
+  };
+
+  let value = '';
+  for (;;) {
+    value = await showInputBox({
+      title: 'New Draw.io diagram',
+      prompt: 'Enter a filename in figures/. The .drawio.svg and .drawio.pdf extensions are added automatically.',
+      placeHolder: 'system-architecture',
+      value,
+      validateInput,
+    });
+    if (!value?.trim()) return null;
+    const pair = paths(value);
+    if (pair && await writeDiagram(pair, starterDrawioSvg())) return pair;
+    // Reopen the prompt if another editor claimed the name after validation.
+  }
+}
+
+// Imported copies keep the original automatic collision numbering.
+async function createDiagram(root, name = 'diagram', data = starterDrawioSvg()) {
   const stem = name.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^[._-]+|[._-]+$/g, '') || 'diagram';
   for (let i = 1; ; i++) {
     const pair = diagramPaths(root, `figures/${stem}${i === 1 ? '' : '-' + i}.drawio.pdf`);
-    if (await stat(pair.pdf)) continue;
-    try {
-      await fsp.writeFile(pair.source, data, { flag: 'wx' });
-      return pair;
-    } catch (err) { if (err.code !== 'EEXIST') throw err; }
+    if (await writeDiagram(pair, data)) return pair;
   }
 }
 
@@ -135,4 +176,4 @@ async function ensureDiagramPdf(pair, command, force = false) {
   try { await task; } finally { running.delete(pair.pdf); }
 }
 
-module.exports = { starterDrawioSvg, diagramPaths, projectDiagrams, sourceStat, createDiagram, desktopCommand, ensureDiagramPdf };
+module.exports = { starterDrawioSvg, diagramPaths, projectDiagrams, sourceStat, promptForDiagram, createDiagram, desktopCommand, ensureDiagramPdf };
